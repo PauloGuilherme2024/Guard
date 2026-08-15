@@ -56,6 +56,9 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
+      - name: Confirm development certificate
+        run: keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep "SHA256:"
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
