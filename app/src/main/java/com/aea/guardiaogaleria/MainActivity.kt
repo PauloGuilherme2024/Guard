@@ -19,6 +19,9 @@ class MainActivity : ComponentActivity() {
     private val trashPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) viewModel.setTrashTree(uri)
     }
+    private val logPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) viewModel.setLogTree(uri)
+    }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,7 +31,8 @@ class MainActivity : ComponentActivity() {
             GuardiaoRoot(
                 viewModel = viewModel,
                 chooseSource = { sourcePicker.launch(null) },
-                chooseTrash = { trashPicker.launch(null) }
+                chooseTrash = { trashPicker.launch(null) },
+                chooseLogs = { logPicker.launch(null) }
             )
         }
     }

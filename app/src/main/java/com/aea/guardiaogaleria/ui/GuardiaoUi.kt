@@ -1,6 +1,5 @@
 package com.aea.guardiaogaleria.ui
 
-import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,7 +72,7 @@ private val GuardiaoColors = lightColorScheme(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GuardiaoRoot(viewModel: MainViewModel, chooseSource: () -> Unit, chooseTrash: () -> Unit) {
+fun GuardiaoRoot(viewModel: MainViewModel, chooseSource: () -> Unit, chooseTrash: () -> Unit, chooseLogs: () -> Unit) {
     val state by viewModel.state.collectAsState()
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
@@ -99,10 +99,10 @@ fun GuardiaoRoot(viewModel: MainViewModel, chooseSource: () -> Unit, chooseTrash
                     Screen.HOME -> HomeScreen(state, viewModel)
                     Screen.RESULTS -> ResultsScreen(state, viewModel)
                     Screen.DETAIL -> DetailScreen(state, viewModel)
-                    Screen.FOLDERS -> FoldersScreen(state, viewModel, chooseSource, chooseTrash)
+                    Screen.FOLDERS -> FoldersScreen(state, viewModel, chooseSource, chooseTrash, chooseLogs)
                     Screen.TRASH, Screen.RECOVERY -> RecoveryScreen(state, viewModel)
                     Screen.HISTORY -> HistoryScreen(state, viewModel)
-                    Screen.SETTINGS -> SettingsScreen(state, viewModel, chooseSource, chooseTrash)
+                    Screen.SETTINGS -> SettingsScreen(state, viewModel, chooseSource, chooseTrash, chooseLogs)
                 }
                 if (state.scanning) ScanOverlay(state.progress, state.progressName)
             }
@@ -181,6 +181,10 @@ private fun SummaryCard(label: String, value: String, modifier: Modifier = Modif
 
 @Composable
 private fun ResultsScreen(state: MainUiState, vm: MainViewModel) {
+    val listState = rememberLazyListState(state.listScrollIndex, state.listScrollOffset)
+    DisposableEffect(listState) {
+        onDispose { vm.saveListPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
+    }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         BackHeader("Investigação dos arquivos", vm)
         OutlinedTextField(
@@ -213,7 +217,7 @@ private fun ResultsScreen(state: MainUiState, vm: MainViewModel) {
         )
         Text("Toque no arquivo para abrir a ficha, visualizar e entender a decisão.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(state.filteredFiles, key = { it.uri }) { file ->
                 FileRow(file, onChecked = { checked -> vm.select(file, checked) }, onOpen = { vm.openDetail(file.uri) })
             }
@@ -369,7 +373,6 @@ private fun FileRow(file: ScannedFileEntity, onChecked: (Boolean) -> Unit, onOpe
 @Composable
 private fun DetailScreen(state: MainUiState, vm: MainViewModel) {
     val file = state.files.firstOrNull { it.uri == state.selectedFileUri }
-    val context = LocalContext.current
     if (file == null) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             BackHeader("Arquivo", vm, Screen.RESULTS)
@@ -377,19 +380,23 @@ private fun DetailScreen(state: MainUiState, vm: MainViewModel) {
         }
         return
     }
+    val activeCarousel = state.carouselUris.filter { uri -> state.files.any { it.uri == uri } }
+    val carouselIndex = activeCarousel.indexOf(file.uri)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { BackHeader("Ficha do arquivo", vm, Screen.RESULTS) }
+        item { CarouselControls(carouselIndex, activeCarousel.size, vm) }
         item {
             if (file.mimeType.startsWith("image/")) {
                 AsyncImage(
                     model = Uri.parse(file.uri),
                     contentDescription = file.name,
                     modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                    contentScale = ContentScale.Fit
+                    contentScale = ContentScale.Fit,
+                    onError = { vm.reportPreviewError(file, it.result.throwable) }
                 )
             } else {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE9EFFF))) {
@@ -439,13 +446,7 @@ private fun DetailScreen(state: MainUiState, vm: MainViewModel) {
         }
         item {
             Button(
-                onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(Uri.parse(file.uri), file.mimeType)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    runCatching { context.startActivity(Intent.createChooser(intent, "Abrir arquivo com")) }
-                },
+                onClick = { vm.openFile(file) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Abrir arquivo") }
         }
@@ -479,6 +480,20 @@ private fun DetailScreen(state: MainUiState, vm: MainViewModel) {
                 ) { Text(if (file.selected) "Remover da seleção para o Lixo" else "Adicionar à seleção para o Lixo") }
             }
         }
+        item { CarouselControls(carouselIndex, activeCarousel.size, vm) }
+    }
+}
+
+@Composable
+private fun CarouselControls(index: Int, total: Int, vm: MainViewModel) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { vm.moveDetail(-1) }, enabled = index > 0, modifier = Modifier.weight(1f)) {
+            Text("← Anterior")
+        }
+        Text(if (index >= 0) "${index + 1} / $total" else "— / $total", fontWeight = FontWeight.Bold)
+        Button(onClick = { vm.moveDetail(1) }, enabled = index >= 0 && index < total - 1, modifier = Modifier.weight(1f)) {
+            Text("Próximo →")
+        }
     }
 }
 
@@ -491,11 +506,12 @@ private fun MetadataLine(label: String, value: String) {
 }
 
 @Composable
-private fun FoldersScreen(state: MainUiState, vm: MainViewModel, chooseSource: () -> Unit, chooseTrash: () -> Unit) {
+private fun FoldersScreen(state: MainUiState, vm: MainViewModel, chooseSource: () -> Unit, chooseTrash: () -> Unit, chooseLogs: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BackHeader("Pastas monitoradas", vm)
         FolderCard("Pasta para análise", state.sourceTree, "Escolher pasta", chooseSource)
         FolderCard("Lixo / Quarentena externa", state.trashTree, "Escolher pasta Lixo", chooseTrash)
+        FolderCard("Logs de erro", state.logTree, "Escolher pasta de logs", chooseLogs)
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F5EA))) {
             Text(
                 "A pasta Lixo deve ser real e externa ao aplicativo. Assim, os arquivos permanecem acessíveis mesmo se o app for desinstalado.",
@@ -565,7 +581,7 @@ private fun HistoryScreen(state: MainUiState, vm: MainViewModel) {
 }
 
 @Composable
-private fun SettingsScreen(state: MainUiState, vm: MainViewModel, chooseSource: () -> Unit, chooseTrash: () -> Unit) {
+private fun SettingsScreen(state: MainUiState, vm: MainViewModel, chooseSource: () -> Unit, chooseTrash: () -> Unit, chooseLogs: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BackHeader("Configurações", vm)
         Card {
@@ -579,6 +595,10 @@ private fun SettingsScreen(state: MainUiState, vm: MainViewModel, chooseSource: 
         }
         FolderCard("Pasta monitorada", state.sourceTree, "Alterar", chooseSource)
         FolderCard("Pasta Lixo", state.trashTree, "Alterar", chooseTrash)
+        FolderCard("Pasta de logs de erro", state.logTree, "Alterar", chooseLogs)
+        OutlinedButton(onClick = vm::writeTestLog, enabled = state.logTree != null, modifier = Modifier.fillMaxWidth()) {
+            Text("Gravar log de teste")
+        }
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE8E6))) {
             Text("Regra permanente: este aplicativo não possui Excluir nem Esvaziar Lixo.", Modifier.padding(14.dp), fontWeight = FontWeight.Bold)
         }

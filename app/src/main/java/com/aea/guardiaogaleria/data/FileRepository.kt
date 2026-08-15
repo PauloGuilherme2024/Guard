@@ -21,7 +21,8 @@ sealed interface OperationResult {
 
 class FileRepository(
     private val context: Context,
-    private val dao: GuardiaoDao
+    private val dao: GuardiaoDao,
+    private val errorLogger: ErrorLogger
 ) {
     private val resolver = context.contentResolver
     private val classifier = LocalClassifier(context)
@@ -41,22 +42,46 @@ class FileRepository(
             val uri = file.document.uri
             val name = file.document.name ?: "arquivo_sem_nome"
             val mime = file.document.type ?: "application/octet-stream"
-            val hash = sha256(uri)
-            val classification = classifier.classify(uri, name, mime, file.document.length(), file.document.lastModified())
-            val video = if (mime.startsWith("video/")) videoMetadata(uri) else null
-            analyzed += ScannedFileEntity(
-                uri = uri.toString(), name = name, mimeType = mime, size = file.document.length(),
-                modifiedAt = file.document.lastModified(), parentUri = file.parentUri.toString(),
-                relativePath = file.relativePath, sha256 = hash,
-                perceptualHash = classification.perceptualHash,
-                category = classification.category, safetyLevel = classification.level,
-                reason = classification.reason, confidence = classification.confidence,
-                ocrText = classification.ocrText,
-                videoDurationMs = video?.durationMs,
-                videoWidth = video?.width,
-                videoHeight = video?.height
-            )
+            errorLogger.markContext("Analisando $name (${index + 1}/${raw.size})")
+            try {
+                val hash = sha256(uri)
+                val classification = classifier.classify(uri, name, mime, file.document.length(), file.document.lastModified())
+                val video = if (mime.startsWith("video/")) videoMetadata(uri) else null
+                analyzed += ScannedFileEntity(
+                    uri = uri.toString(), name = name, mimeType = mime, size = file.document.length(),
+                    modifiedAt = file.document.lastModified(), parentUri = file.parentUri.toString(),
+                    relativePath = file.relativePath, sha256 = hash,
+                    perceptualHash = classification.perceptualHash,
+                    category = classification.category, safetyLevel = classification.level,
+                    reason = classification.reason, confidence = classification.confidence,
+                    ocrText = classification.ocrText,
+                    videoDurationMs = video?.durationMs,
+                    videoWidth = video?.width,
+                    videoHeight = video?.height
+                )
+            } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                errorLogger.write(
+                    operation = "ANALISE_DE_ARQUIVO",
+                    error = error,
+                    fileName = name,
+                    fileUri = uri.toString(),
+                    extra = "Caminho: ${file.relativePath}; tamanho: ${file.document.length()}; MIME: $mime"
+                )
+                analyzed += ScannedFileEntity(
+                    uri = uri.toString(), name = name, mimeType = mime, size = file.document.length(),
+                    modifiedAt = file.document.lastModified(), parentUri = file.parentUri.toString(),
+                    relativePath = file.relativePath,
+                    sha256 = runCatching { sha256(uri) }.getOrDefault("erro-na-leitura"),
+                    perceptualHash = null,
+                    category = FileCategory.NAO_CLASSIFICADO,
+                    safetyLevel = SafetyLevel.REVISAR,
+                    reason = "Falha técnica isolada durante a análise; consulte o log de erros",
+                    confidence = 0f
+                )
+            }
         }
+        errorLogger.markContext("Finalizando análise e agrupando resultados")
         val enriched = markDuplicatesAndCorrelations(analyzed)
         enriched.chunked(100).forEach { dao.upsertFiles(it) }
     }
@@ -81,25 +106,25 @@ class FileRepository(
             )
         }
         val trash = DocumentFile.fromTreeUri(context, trashTreeUri)
-            ?: return@withContext OperationResult.Failure("A pasta Lixo não está acessível")
+            ?: return@withContext loggedFailure("ACESSAR_LIXO", "A pasta Lixo não está acessível")
         var moved = 0
         for (file in selected) {
             if (file.safetyLevel == SafetyLevel.PROTEGIDO) continue
             val sourceUri = Uri.parse(file.uri)
             val destinationName = uniqueName(trash, file.name)
             val destination = trash.createFile(file.mimeType, destinationName)
-                ?: return@withContext OperationResult.Failure("Não foi possível criar $destinationName no Lixo")
+                ?: return@withContext loggedFailure("CRIAR_ARQUIVO_NO_LIXO", "Não foi possível criar $destinationName no Lixo", file)
             try {
                 copy(sourceUri, destination.uri)
                 val destinationHash = sha256(destination.uri)
                 if (!TransferPolicy.canMove(file.safetyLevel, file.size, destination.length(), file.sha256, destinationHash)) {
                     destination.delete()
-                    return@withContext OperationResult.Failure("Verificação falhou para ${file.name}; o original foi preservado")
+                    return@withContext loggedFailure("VERIFICAR_COPIA_NO_LIXO", "Verificação falhou para ${file.name}; o original foi preservado", file)
                 }
                 val source = DocumentFile.fromSingleUri(context, sourceUri)
                 if (source?.delete() != true) {
                     destination.delete()
-                    return@withContext OperationResult.Failure("Não foi possível concluir a movimentação de ${file.name}; o original foi preservado")
+                    return@withContext loggedFailure("FINALIZAR_MOVIMENTACAO", "Não foi possível concluir a movimentação de ${file.name}; o original foi preservado", file)
                 }
                 dao.insertQuarantine(
                     QuarantineRecordEntity(
@@ -114,6 +139,7 @@ class FileRepository(
                 moved++
             } catch (error: Exception) {
                 runCatching { destination.delete() }
+                errorLogger.write("MOVER_PARA_LIXO", error, file.name, file.uri, file.relativePath)
                 return@withContext OperationResult.Failure("Falha segura em ${file.name}: ${error.message}. O original foi preservado")
             }
         }
@@ -123,26 +149,26 @@ class FileRepository(
     suspend fun recover(record: QuarantineRecordEntity, sourceTreeUri: Uri): OperationResult = withContext(Dispatchers.IO) {
         if (record.status != "NO_LIXO") return@withContext OperationResult.Failure("Este item já foi recuperado")
         val root = DocumentFile.fromTreeUri(context, sourceTreeUri)
-            ?: return@withContext OperationResult.Failure("A pasta original não está acessível")
+            ?: return@withContext loggedFailure("ACESSAR_PASTA_ORIGINAL", "A pasta original não está acessível", record)
         val parentPath = record.originalRelativePath.substringBeforeLast('/', "")
         val parent = ensureDirectory(root, parentPath)
-            ?: return@withContext OperationResult.Failure("Não foi possível recriar a pasta original")
+            ?: return@withContext loggedFailure("RECRIAR_PASTA_ORIGINAL", "Não foi possível recriar a pasta original", record)
         val sourceUri = Uri.parse(record.currentUri)
         val destinationName = uniqueName(parent, record.originalName)
         val mime = resolver.getType(sourceUri) ?: "application/octet-stream"
         val destination = parent.createFile(mime, destinationName)
-            ?: return@withContext OperationResult.Failure("Não foi possível criar o arquivo recuperado")
+            ?: return@withContext loggedFailure("CRIAR_ARQUIVO_RECUPERADO", "Não foi possível criar o arquivo recuperado", record)
         try {
             copy(sourceUri, destination.uri)
             val verified = TransferPolicy.canRecover(record.size, destination.length(), record.sha256, sha256(destination.uri))
             if (!verified) {
                 destination.delete()
-                return@withContext OperationResult.Failure("A verificação da recuperação falhou; o arquivo no Lixo foi preservado")
+                return@withContext loggedFailure("VERIFICAR_RECUPERACAO", "A verificação da recuperação falhou; o arquivo no Lixo foi preservado", record)
             }
             val trashCopy = DocumentFile.fromSingleUri(context, sourceUri)
             if (trashCopy?.delete() != true) {
                 destination.delete()
-                return@withContext OperationResult.Failure("A recuperação não pôde ser finalizada; o arquivo no Lixo foi preservado")
+                return@withContext loggedFailure("FINALIZAR_RECUPERACAO", "A recuperação não pôde ser finalizada; o arquivo no Lixo foi preservado", record)
             }
             dao.updateQuarantine(
                 record.copy(
@@ -153,8 +179,19 @@ class FileRepository(
             OperationResult.Success("${record.originalName} foi recuperado com integridade verificada")
         } catch (error: Exception) {
             runCatching { destination.delete() }
+            errorLogger.write("RECUPERAR_ARQUIVO", error, record.originalName, record.currentUri, record.originalRelativePath)
             OperationResult.Failure("Falha segura na recuperação: ${error.message}")
         }
+    }
+
+    private fun loggedFailure(operation: String, message: String, file: ScannedFileEntity? = null): OperationResult.Failure {
+        errorLogger.write(operation, IllegalStateException(message), file?.name, file?.uri, file?.relativePath)
+        return OperationResult.Failure(message)
+    }
+
+    private fun loggedFailure(operation: String, message: String, record: QuarantineRecordEntity): OperationResult.Failure {
+        errorLogger.write(operation, IllegalStateException(message), record.originalName, record.currentUri, record.originalRelativePath)
+        return OperationResult.Failure(message)
     }
 
     private data class RawFile(val document: DocumentFile, val parentUri: Uri, val relativePath: String)

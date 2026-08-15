@@ -1,6 +1,8 @@
 package com.aea.guardiaogaleria.ui
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -8,7 +10,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.aea.guardiaogaleria.GuardiaoApp
-import com.aea.guardiaogaleria.data.AppPreferences
 import com.aea.guardiaogaleria.data.DashboardSummary
 import com.aea.guardiaogaleria.data.FileCategory
 import com.aea.guardiaogaleria.data.OperationResult
@@ -57,9 +58,13 @@ data class MainUiState(
     val filter: AnalysisFilter = AnalysisFilter(),
     val filtersExpanded: Boolean = false,
     val selectedFileUri: String? = null,
+    val carouselUris: List<String> = emptyList(),
+    val listScrollIndex: Int = 0,
+    val listScrollOffset: Int = 0,
     val simulation: Boolean = true,
     val sourceTree: Uri? = null,
     val trashTree: Uri? = null,
+    val logTree: Uri? = null,
     val scanning: Boolean = false,
     val progress: Int = 0,
     val progressName: String = "",
@@ -69,12 +74,14 @@ data class MainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as GuardiaoApp
     private val repository = app.repository
-    private val preferences = AppPreferences(application)
+    private val preferences = app.preferences
+    private val previewErrorsLogged = mutableSetOf<String>()
     private val controls = MutableStateFlow(
         MainUiState(
             simulation = preferences.simulation,
             sourceTree = preferences.sourceTree,
-            trashTree = preferences.trashTree
+            trashTree = preferences.trashTree,
+            logTree = preferences.logTree
         )
     )
 
@@ -94,14 +101,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setQuery(query: String) { controls.value = controls.value.copy(query = query) }
     fun toggleFilters() { controls.value = controls.value.copy(filtersExpanded = !controls.value.filtersExpanded) }
     fun setFilter(filter: AnalysisFilter) { controls.value = controls.value.copy(filter = filter) }
-    fun clearFilters() { controls.value = controls.value.copy(filter = AnalysisFilter(), query = "") }
-    fun openDetail(uri: String) { controls.value = controls.value.copy(screen = Screen.DETAIL, selectedFileUri = uri) }
+    fun clearFilters() { controls.value = controls.value.copy(filter = AnalysisFilter(), query = "", listScrollIndex = 0, listScrollOffset = 0) }
+    fun openDetail(uri: String) {
+        controls.value = controls.value.copy(
+            screen = Screen.DETAIL,
+            selectedFileUri = uri,
+            carouselUris = state.value.filteredFiles.map { it.uri }
+        )
+    }
+
+    fun moveDetail(delta: Int) {
+        val uris = controls.value.carouselUris.filter { uri -> state.value.files.any { it.uri == uri } }
+        if (uris.isEmpty()) return
+        val current = uris.indexOf(controls.value.selectedFileUri)
+        val next = (if (current < 0) 0 else current + delta).coerceIn(0, uris.lastIndex)
+        controls.value = controls.value.copy(selectedFileUri = uris[next], carouselUris = uris)
+    }
+
+    fun saveListPosition(index: Int, offset: Int) {
+        controls.value = controls.value.copy(listScrollIndex = index, listScrollOffset = offset)
+    }
 
     fun openCategory(category: FileCategory) {
         controls.value = controls.value.copy(
             screen = Screen.RESULTS,
             filter = AnalysisFilter(categories = setOf(category)),
-            filtersExpanded = false
+            filtersExpanded = false,
+            listScrollIndex = 0,
+            listScrollOffset = 0
         )
     }
 
@@ -109,7 +136,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         controls.value = controls.value.copy(
             screen = Screen.RESULTS,
             filter = AnalysisFilter(levels = setOf(level)),
-            filtersExpanded = false
+            filtersExpanded = false,
+            listScrollIndex = 0,
+            listScrollOffset = 0
         )
     }
     fun clearMessage() { controls.value = controls.value.copy(message = null) }
@@ -131,6 +160,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         controls.value = controls.value.copy(trashTree = uri, message = "Pasta Lixo definida")
     }
 
+    fun setLogTree(uri: Uri) {
+        persist(uri)
+        preferences.logTree = uri
+        controls.value = controls.value.copy(logTree = uri, message = "Pasta de logs definida")
+        app.errorLogger.markContext("Pasta de logs configurada")
+    }
+
+    fun writeTestLog() {
+        viewModelScope.launch {
+            val uri = app.errorLogger.writeDiagnostic()
+            controls.value = controls.value.copy(
+                message = if (uri != null) "Log de teste gravado com sucesso" else "Não foi possível gravar o log; confira a pasta selecionada"
+            )
+        }
+    }
+
     fun scan() {
         val source = controls.value.sourceTree
         if (source == null) {
@@ -146,9 +191,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess {
                 controls.value = controls.value.copy(scanning = false, screen = Screen.RESULTS, message = "Análise concluída localmente")
             }.onFailure {
+                app.errorLogger.write(operation = "ANALISE_GERAL", error = it)
                 controls.value = controls.value.copy(scanning = false, message = "Falha na análise: ${it.message}")
             }
         }
+    }
+
+    fun openFile(file: ScannedFileEntity) {
+        val uri = Uri.parse(file.uri)
+        val target = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, file.mimeType)
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(target, "Abrir arquivo com").apply {
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            getApplication<Application>().startActivity(chooser)
+        } catch (error: Throwable) {
+            app.errorLogger.write(
+                operation = "ABRIR_ARQUIVO",
+                error = error,
+                fileName = file.name,
+                fileUri = file.uri,
+                extra = "MIME: ${file.mimeType}; caminho: ${file.relativePath}"
+            )
+            controls.value = controls.value.copy(
+                message = if (error is ActivityNotFoundException) "Nenhum aplicativo compatível foi encontrado para abrir este tipo de arquivo" else "Falha ao abrir o arquivo. O erro foi registrado no log."
+            )
+        }
+    }
+
+    fun reportPreviewError(file: ScannedFileEntity, error: Throwable) {
+        if (!previewErrorsLogged.add(file.uri)) return
+        app.errorLogger.write(
+            operation = "PRE_VISUALIZAR_ARQUIVO",
+            error = error,
+            fileName = file.name,
+            fileUri = file.uri,
+            extra = "MIME: ${file.mimeType}; caminho: ${file.relativePath}"
+        )
+        controls.value = controls.value.copy(message = "Falha na pré-visualização registrada no log")
     }
 
     fun select(file: ScannedFileEntity, selected: Boolean) {

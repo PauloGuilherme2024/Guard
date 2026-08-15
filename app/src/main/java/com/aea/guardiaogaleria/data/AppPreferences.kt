@@ -14,6 +14,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getString("trash_tree", null)?.let(Uri::parse)
         set(value) { prefs.edit().putString("trash_tree", value?.toString()).apply() }
 
+    var logTree: Uri?
+        get() = prefs.getString("log_tree", null)?.let(Uri::parse)
+        set(value) { prefs.edit().putString("log_tree", value?.toString()).apply() }
+
     var simulation: Boolean
         get() = prefs.getBoolean("simulation", true)
         set(value) { prefs.edit().putBoolean("simulation", value).apply() }

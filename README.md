@@ -13,7 +13,7 @@ Aplicativo Android para análise local e organização segura de fotos, vídeos 
 - Não existe botão **Excluir** ou **Esvaziar Lixo**.
 - A quarentena é uma pasta real escolhida pelo usuário via Storage Access Framework.
 
-## Funcionalidades da v1.1
+## Funcionalidades da v1.2
 
 - seleção de pasta monitorada e pasta externa de quarentena;
 - varredura recursiva com armazenamento local em Room;
@@ -29,6 +29,9 @@ Aplicativo Android para análise local e organização segura de fotos, vídeos 
 - seleção manual, simulação, quarentena, histórico e recuperação;
 - dashboard investigativo: cada indicador abre os arquivos daquela categoria;
 - ficha detalhada por arquivo com pré-visualização, abertura no aplicativo adequado, justificativa, confiança, OCR, caminho e hashes;
+- carrossel Anterior/Próximo na ficha, preservando a posição da lista ao retornar;
+- pasta configurável para logs de erro datados, com diagnóstico de teste;
+- análise resiliente de imagens grandes com carregamento reduzido e isolamento de falhas por arquivo;
 - títulos rápidos de decisão, como `CÓPIA IDÊNTICA`, `MUITO PARECIDA` e `POSSÍVEL DESCARTE`;
 - filtros combináveis por classificação, nível de segurança, tipo, extensão, pasta, tamanho mínimo/máximo e idade;
 - filtros rápidos para imagens, vídeos, PDFs, APKs, documentos, compactados e áudios;
@@ -49,7 +52,7 @@ Requisitos: JDK 17, Android SDK 35 e Gradle 8.9.
 gradle testDebugUnitTest assembleDebug
 ```
 
-O workflow `build-android.yml` executa os testes, compila o APK e publica o artefato `GuardiaoGaleria-v1.1` em cada push para `main` e em pull requests.
+O workflow `build-android.yml` executa os testes, compila o APK e publica o artefato `GuardiaoGaleria-v1.2` em cada push para `main` e em pull requests.
 
 O GitHub Actions mantém a chave de desenvolvimento no cache privado do workflow para estabilizar a assinatura dos APKs de teste sem publicar credenciais no repositório. Uma futura versão de produção deverá usar uma chave própria da Play Store.
 

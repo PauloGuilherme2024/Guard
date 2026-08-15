@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## 1.2
+
+- Corrigida a queda durante a análise de imagens grandes: a classificação passa a usar bitmap amostrado e memória reduzida.
+- Uma falha em um arquivo agora é registrada e isolada, permitindo que a análise continue nos demais itens.
+- Adicionada pasta configurável para logs de erro com data, hora, contexto, aparelho e stack trace.
+- Adicionado log de teste para confirmar que a pasta escolhida permite gravação.
+- Abertura externa de arquivos passou a conceder permissão também ao seletor de aplicativos e registrar falhas.
+- Adicionado carrossel Anterior/Próximo na ficha de investigação.
+- A lista de resultados volta à mesma posição depois de fechar uma ficha.
+- Versão Android atualizada para 1.2 (versionCode 3).
+
 ## 1.1
 
 - Dashboard passou a ser clicável e investigativo.
