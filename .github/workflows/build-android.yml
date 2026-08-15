@@ -60,7 +60,9 @@ jobs:
         run: gradle --no-daemon testDebugUnitTest
 
       - name: Build installable debug APK
-        run: gradle --no-daemon assembleDebug
+        # Do not reuse a cached packaged APK: it may have been signed before the
+        # stable key was restored, which would prevent Android from updating v1.1.
+        run: gradle --no-daemon clean assembleDebug --no-build-cache
 
       - name: Name APK
         run: cp app/build/outputs/apk/debug/app-debug.apk GuardiaoGaleria-v1.2.apk
