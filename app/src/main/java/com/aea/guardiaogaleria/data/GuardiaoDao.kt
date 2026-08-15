@@ -24,6 +24,15 @@ interface GuardiaoDao {
     @Query("UPDATE scanned_files SET selected = :selected WHERE uri = :uri")
     suspend fun setSelected(uri: String, selected: Boolean)
 
+    @Query("UPDATE scanned_files SET selected = :selected WHERE uri IN (:uris)")
+    suspend fun setSelectedMany(uris: List<String>, selected: Boolean)
+
+    @Query("UPDATE scanned_files SET safetyLevel = :level, reason = :reason, confidence = 1.0 WHERE uri = :uri")
+    suspend fun setSafetyLevel(uri: String, level: SafetyLevel, reason: String)
+
+    @Query("DELETE FROM scanned_files WHERE uri = :uri")
+    suspend fun removeScannedFile(uri: String)
+
     @Insert
     suspend fun insertQuarantine(record: QuarantineRecordEntity): Long
 
@@ -42,4 +51,3 @@ interface GuardiaoDao {
     @Query("SELECT * FROM user_rules ORDER BY createdAt DESC")
     fun observeRules(): Flow<List<UserRuleEntity>>
 }
-

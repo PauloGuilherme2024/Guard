@@ -72,6 +72,7 @@ data class DashboardSummary(
     val receipts: Int = 0,
     val taxGuides: Int = 0,
     val personalPhotos: Int = 0,
+    val protectedFiles: Int = 0,
     val similarPhotos: Int = 0,
     val badPhotos: Int = 0,
     val largeVideos: Int = 0,

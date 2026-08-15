@@ -23,7 +23,28 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, RESULTS, FOLDERS, TRASH, RECOVERY, HISTORY, SETTINGS }
+enum class Screen { HOME, RESULTS, DETAIL, FOLDERS, TRASH, RECOVERY, HISTORY, SETTINGS }
+
+enum class FileKind { ALL, IMAGE, VIDEO, PDF, APK, DOCUMENT, ARCHIVE, AUDIO, OTHER }
+enum class SortMode { LARGEST, NEWEST, OLDEST, NAME }
+
+data class AnalysisFilter(
+    val categories: Set<FileCategory> = emptySet(),
+    val levels: Set<SafetyLevel> = emptySet(),
+    val kind: FileKind = FileKind.ALL,
+    val minimumMb: Long? = null,
+    val maximumMb: Long? = null,
+    val olderThanDays: Int? = null,
+    val folderContains: String = "",
+    val extensionContains: String = "",
+    val sort: SortMode = SortMode.LARGEST
+) {
+    val activeCount: Int get() = listOf(
+        categories.isNotEmpty(), levels.isNotEmpty(), kind != FileKind.ALL,
+        minimumMb != null, maximumMb != null, olderThanDays != null,
+        folderContains.isNotBlank(), extensionContains.isNotBlank()
+    ).count { it }
+}
 
 data class MainUiState(
     val screen: Screen = Screen.HOME,
@@ -33,6 +54,9 @@ data class MainUiState(
     val history: List<QuarantineRecordEntity> = emptyList(),
     val summary: DashboardSummary = DashboardSummary(),
     val query: String = "",
+    val filter: AnalysisFilter = AnalysisFilter(),
+    val filtersExpanded: Boolean = false,
+    val selectedFileUri: String? = null,
     val simulation: Boolean = true,
     val sourceTree: Uri? = null,
     val trashTree: Uri? = null,
@@ -59,7 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) { control, files, quarantine, history ->
         control.copy(
             files = files,
-            filteredFiles = SearchQueryParser.filter(files, control.query),
+            filteredFiles = applyFilters(SearchQueryParser.filter(files, control.query), control.filter),
             quarantine = quarantine,
             history = history,
             summary = summarize(files)
@@ -68,6 +92,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigate(screen: Screen) { controls.value = controls.value.copy(screen = screen, message = null) }
     fun setQuery(query: String) { controls.value = controls.value.copy(query = query) }
+    fun toggleFilters() { controls.value = controls.value.copy(filtersExpanded = !controls.value.filtersExpanded) }
+    fun setFilter(filter: AnalysisFilter) { controls.value = controls.value.copy(filter = filter) }
+    fun clearFilters() { controls.value = controls.value.copy(filter = AnalysisFilter(), query = "") }
+    fun openDetail(uri: String) { controls.value = controls.value.copy(screen = Screen.DETAIL, selectedFileUri = uri) }
+
+    fun openCategory(category: FileCategory) {
+        controls.value = controls.value.copy(
+            screen = Screen.RESULTS,
+            filter = AnalysisFilter(categories = setOf(category)),
+            filtersExpanded = false
+        )
+    }
+
+    fun openSafety(level: SafetyLevel) {
+        controls.value = controls.value.copy(
+            screen = Screen.RESULTS,
+            filter = AnalysisFilter(levels = setOf(level)),
+            filtersExpanded = false
+        )
+    }
     fun clearMessage() { controls.value = controls.value.copy(message = null) }
 
     fun setSimulation(enabled: Boolean) {
@@ -115,6 +159,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.setSelected(file.uri, selected) }
     }
 
+    fun selectAllFiltered(selected: Boolean) {
+        val allowed = state.value.filteredFiles.filter { it.safetyLevel != SafetyLevel.PROTEGIDO }.map { it.uri }
+        viewModelScope.launch {
+            repository.setSelectedMany(allowed, selected)
+            controls.value = controls.value.copy(
+                message = if (selected) "${allowed.size} item(ns) visíveis selecionados" else "Seleção visível removida"
+            )
+        }
+    }
+
+    fun setSafety(file: ScannedFileEntity, level: SafetyLevel) {
+        viewModelScope.launch {
+            repository.setSafetyLevel(file.uri, level)
+            if (level == SafetyLevel.PROTEGIDO) repository.setSelected(file.uri, false)
+            controls.value = controls.value.copy(message = "Decisão registrada: ${level.name}")
+        }
+    }
+
     fun sendSelectedToTrash() {
         val trash = controls.value.trashTree
         if (trash == null) {
@@ -155,12 +217,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         receipts = files.count { it.category == FileCategory.COMPROVANTE },
         taxGuides = files.count { it.category == FileCategory.GUIA },
         personalPhotos = files.count { it.category == FileCategory.FOTO_PESSOAL },
+        protectedFiles = files.count { it.safetyLevel == SafetyLevel.PROTEGIDO },
         similarPhotos = files.count { it.category == FileCategory.FOTO_SEMELHANTE },
         badPhotos = files.count { it.category == FileCategory.FOTO_RUIM },
         largeVideos = files.count { it.category == FileCategory.VIDEO_GRANDE },
         unclassified = files.count { it.category == FileCategory.NAO_CLASSIFICADO },
         candidateBytes = files.filter { it.safetyLevel == SafetyLevel.CANDIDATO }.sumOf { it.size }
     )
+
+    private fun applyFilters(files: List<ScannedFileEntity>, filter: AnalysisFilter): List<ScannedFileEntity> {
+        val now = System.currentTimeMillis()
+        val filtered = files.asSequence()
+            .filter { filter.categories.isEmpty() || it.category in filter.categories }
+            .filter { filter.levels.isEmpty() || it.safetyLevel in filter.levels }
+            .filter { matchesKind(it, filter.kind) }
+            .filter { filter.minimumMb == null || it.size >= filter.minimumMb * 1024L * 1024L }
+            .filter { filter.maximumMb == null || it.size <= filter.maximumMb * 1024L * 1024L }
+            .filter { filter.olderThanDays == null || it.modifiedAt < now - filter.olderThanDays * 86_400_000L }
+            .filter { filter.folderContains.isBlank() || it.relativePath.contains(filter.folderContains, ignoreCase = true) }
+            .filter {
+                if (filter.extensionContains.isBlank()) true
+                else filter.extensionContains.split(',', ';', ' ').filter(String::isNotBlank)
+                    .any { ext -> it.name.endsWith(".${ext.trim().removePrefix(".")}", ignoreCase = true) }
+            }.toList()
+        return when (filter.sort) {
+            SortMode.LARGEST -> filtered.sortedByDescending { it.size }
+            SortMode.NEWEST -> filtered.sortedByDescending { it.modifiedAt }
+            SortMode.OLDEST -> filtered.sortedBy { it.modifiedAt }
+            SortMode.NAME -> filtered.sortedBy { it.name.lowercase() }
+        }
+    }
+
+    private fun matchesKind(file: ScannedFileEntity, kind: FileKind): Boolean = when (kind) {
+        FileKind.ALL -> true
+        FileKind.IMAGE -> file.mimeType.startsWith("image/")
+        FileKind.VIDEO -> file.mimeType.startsWith("video/")
+        FileKind.AUDIO -> file.mimeType.startsWith("audio/")
+        FileKind.PDF -> file.mimeType == "application/pdf" || file.name.endsWith(".pdf", true)
+        FileKind.APK -> file.mimeType == "application/vnd.android.package-archive" || file.name.endsWith(".apk", true)
+        FileKind.DOCUMENT -> file.mimeType.startsWith("text/") || file.name.substringAfterLast('.', "").lowercase() in setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv")
+        FileKind.ARCHIVE -> file.name.substringAfterLast('.', "").lowercase() in setOf("zip", "rar", "7z", "tar", "gz")
+        FileKind.OTHER -> !matchesKind(file, FileKind.IMAGE) && !matchesKind(file, FileKind.VIDEO) &&
+            !matchesKind(file, FileKind.AUDIO) && !matchesKind(file, FileKind.PDF) &&
+            !matchesKind(file, FileKind.APK) && !matchesKind(file, FileKind.DOCUMENT) &&
+            !matchesKind(file, FileKind.ARCHIVE)
+    }
 
     companion object {
         fun factory(application: Application): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
@@ -175,4 +276,3 @@ private val OperationResult.message: String
         is OperationResult.Success -> message
         is OperationResult.Failure -> message
     }
-

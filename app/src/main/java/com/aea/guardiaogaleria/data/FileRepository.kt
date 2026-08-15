@@ -63,6 +63,14 @@ class FileRepository(
 
     suspend fun setSelected(uri: String, selected: Boolean) = dao.setSelected(uri, selected)
 
+    suspend fun setSelectedMany(uris: List<String>, selected: Boolean) {
+        if (uris.isNotEmpty()) dao.setSelectedMany(uris, selected)
+    }
+
+    suspend fun setSafetyLevel(uri: String, level: SafetyLevel) = dao.setSafetyLevel(
+        uri, level, "Decisão manual do usuário: ${level.name.lowercase()}"
+    )
+
     suspend fun moveSelectedToTrash(trashTreeUri: Uri, simulation: Boolean): OperationResult = withContext(Dispatchers.IO) {
         val selected = dao.selectedFiles()
         if (selected.isEmpty()) return@withContext OperationResult.Failure("Nenhum arquivo foi selecionado")
@@ -102,6 +110,7 @@ class FileRepository(
                         reason = file.reason, confidence = file.confidence
                     )
                 )
+                dao.removeScannedFile(file.uri)
                 moved++
             } catch (error: Exception) {
                 runCatching { destination.delete() }
