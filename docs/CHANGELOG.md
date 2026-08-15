@@ -10,6 +10,7 @@
 - Adicionada seleção em massa somente sobre os itens filtrados e não protegidos.
 - Usuário pode corrigir manualmente o nível para PROTEGIDO, REVISAR ou CANDIDATO.
 - Versão Android atualizada para 1.1 (versionCode 2).
+- Workflow preparado para manter a assinatura de desenvolvimento em cache privado, sem publicar a chave no repositório.
 
 ## 1.0
 

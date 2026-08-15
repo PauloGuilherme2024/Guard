@@ -4,5 +4,5 @@
 /.idea/
 /build/
 **/build/
+/app/guardiao-dev.keystore
 .DS_Store
-

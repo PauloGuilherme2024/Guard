@@ -51,6 +51,8 @@ gradle testDebugUnitTest assembleDebug
 
 O workflow `build-android.yml` executa os testes, compila o APK e publica o artefato `GuardiaoGaleria-v1.1` em cada push para `main` e em pull requests.
 
+O GitHub Actions mantém a chave de desenvolvimento no cache privado do workflow para estabilizar a assinatura dos APKs de teste sem publicar credenciais no repositório. Uma futura versão de produção deverá usar uma chave própria da Play Store.
+
 ## Estado da primeira versão
 
 Esta é uma primeira versão funcional e auditável. As classificações são sugestões locais e conservadoras. A correlação documental utiliza valor reconhecido por OCR; datas, identificadores bancários e códigos de documentos são a evolução planejada para aumentar a precisão sem reduzir a proteção.
