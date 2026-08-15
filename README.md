@@ -1,0 +1,51 @@
+# Guardião da Galeria
+
+Aplicativo Android para análise local e organização segura de fotos, vídeos e documentos. O projeto foi desenhado em torno de uma regra inegociável: **o aplicativo não oferece exclusão de arquivos**.
+
+## Segurança por desenho
+
+- Modo **Simulação** ativado por padrão.
+- Arquivos com rostos ou indícios de documentos pessoais ficam **PROTEGIDOS**.
+- Nenhum item protegido pode ser selecionado para movimentação.
+- O envio ao Lixo é manual e usa a sequência `copiar → verificar tamanho e SHA-256 → remover a origem`.
+- Se a verificação falhar, a cópia incompleta é cancelada e o original permanece intacto.
+- A recuperação usa a mesma verificação antes de concluir o retorno.
+- Não existe botão **Excluir** ou **Esvaziar Lixo**.
+- A quarentena é uma pasta real escolhida pelo usuário via Storage Access Framework.
+
+## Funcionalidades da v1.0
+
+- seleção de pasta monitorada e pasta externa de quarentena;
+- varredura recursiva com armazenamento local em Room;
+- OCR on-device com ML Kit;
+- detecção local de rostos;
+- classificação de documentos pessoais, comprovantes, guias fiscais e screenshots;
+- duplicados exatos por SHA-256;
+- imagens semelhantes por dHash e distância de Hamming;
+- heurística local para fotos de baixa qualidade;
+- metadados de vídeos (tamanho, duração e resolução);
+- correlação inicial entre guia e comprovante por valor reconhecido;
+- busca em linguagem natural baseada em regras locais;
+- seleção manual, simulação, quarentena, histórico e recuperação;
+- tema compatível com modo claro e escuro do sistema.
+
+## Privacidade
+
+Fotos e documentos não são enviados a servidores. OCR e detecção visual usam modelos on-device. O aplicativo não usa OpenAI nem APIs externas para analisar conteúdo pessoal.
+
+## Compilação
+
+Requisitos: JDK 17, Android SDK 35 e Gradle 8.9.
+
+```bash
+gradle testDebugUnitTest assembleDebug
+```
+
+O workflow `build-android.yml` executa os testes, compila o APK e publica o artefato `GuardiaoGaleria-v1.0` em cada push para `main` e em pull requests.
+
+## Estado da primeira versão
+
+Esta é uma primeira versão funcional e auditável. As classificações são sugestões locais e conservadoras. A correlação documental utiliza valor reconhecido por OCR; datas, identificadores bancários e códigos de documentos são a evolução planejada para aumentar a precisão sem reduzir a proteção.
+
+Consulte [docs/SEGURANCA.md](docs/SEGURANCA.md) para a cadeia transacional e as garantias de falha segura.
+
